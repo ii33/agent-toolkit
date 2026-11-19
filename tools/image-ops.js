@@ -128,15 +128,35 @@ async function runSidecar(ctx, exec, request, timeoutMs) {
     argv: [python, pythonPathArg(SIDECAR, style), '--auto-install'],
     cwd: cwdForSidecar(ctx, exec),
     timeoutMs,
-    stdin: JSON.stringify(request)
+    stdin: JSON.stringify(request),
+    // 侧车把结果以 base64 塞在一行 JSON 里回传，尺寸随图片线性增长。
+    // 必须拿**未截断**的原始输出：execCapture 的 output 是按 head/tail 截给模型看的展示层，
+    // 拿它 JSON.parse 会切在字符串中间 —— 实测报
+    // `Unterminated string in JSON at position 4000`（正好是展示层的 head 长度）。
+    rawOutput: true,
+    maxStreamBytes: 32 * 1024 * 1024
   })
-  const line = result.output
+  if (result.rawOverflow === true) {
+    throw new Error('图片处理结果超过 32MB 缓冲上限，无法回传：请用 out 参数把结果直接写到文件，'
+      + '或先用 resize_image 缩小后再 crop_image')
+  }
+  const text = result.rawStdout ?? result.output
+  const line = text
     .split('\n')
     .map((item) => item.trim())
     .filter((item) => item.startsWith('{'))
     .pop()
-  if (line === undefined) throw new Error(`图片处理没有返回结果：${result.output.slice(0, 300)}`)
-  const value = JSON.parse(line)
+  if (line === undefined) throw new Error(`图片处理没有返回结果：${text.slice(0, 300)}`)
+  let value
+  try {
+    value = JSON.parse(line)
+  } catch (error) {
+    // 走到这里说明侧车输出的 JSON 不完整（被截断或进程中途退出）。
+    // 报"结果不完整 + 怎么办"，不要把 JSON 语法错误直接甩给模型。
+    throw new Error(`图片处理返回了不完整的 JSON（长度 ${line.length} 字符，`
+      + `${error instanceof Error ? error.message : String(error)}）：多半是结果太大或侧车中途退出，`
+      + '请用 out 参数落盘，或先 resize_image 缩小')
+  }
   if (value.ok !== true) throw new Error(imageFailureMessage(request, value))
   return value
 }

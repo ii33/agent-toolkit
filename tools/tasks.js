@@ -272,12 +272,8 @@ function taskUpdateDefinition(ctx) {
       render: (_args, value) => [{ type: 'text', text: `${value.changed}\n\n${value.panel}` }]
     },
     async execute(args, exec) {
-      const id = args?.id
-      if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) throw new Error('id 必须是正整数')
-      const status = args?.status
-      if (!['todo', 'doing', 'done', 'blocked'].includes(status)) {
-        throw new Error('status 必须是 todo / doing / done / blocked 之一')
-      }
+      const id = coerceTaskId(args?.id)
+      const status = coerceTaskStatus(args?.status)
       const relPath = typeof args?.path === 'string' && args.path.trim() !== '' ? args.path : ledgerPathFor(exec)
       const { target, ledger, exists } = await readLedger(ctx, exec, relPath)
       if (!exists) throw new Error(`任务面板 ${relPath} 还不存在，请先用 plan_init 建立`)
@@ -295,6 +291,59 @@ function taskUpdateDefinition(ctx) {
       return { path: target.displayPath, changed: `#${id} → ${status}${note}`, panel }
     }
   }
+}
+
+/**
+ * 把 id 归一成正整数。
+ *
+ * 实测（近 4 天 430 次调用）：413 次传 `number`，12 次传 `"4"` 这样的**数字字符串**，
+ * 而 12 次字符串里 11 次就是「id 必须是正整数」的全部来源。
+ * 模型这次传 4、下次传 "4" 很正常，参数语义完全相同，没必要因此让调用失败——
+ * 之前的表现是"同参数重试第三次才成功"，看起来像 CAS 抖动，其实是类型不一致。
+ *
+ * @param {unknown} value - 原始 id。
+ * @returns {number} 正整数。
+ */
+export function coerceTaskId(value) {
+  const text = typeof value === 'string' ? value.trim() : value
+  const id = typeof text === 'number' ? text : (typeof text === 'string' && /^\d+$/u.test(text) ? Number(text) : NaN)
+  if (!Number.isInteger(id) || id < 1) {
+    throw new Error(`id 必须是正整数（收到 ${JSON.stringify(value)}，typeof=${typeof value}）。可以写 4 或 "4"，但必须是正整数。`)
+  }
+  return id
+}
+
+/** status 的常见同义写法 → 本插件认的四个值。 */
+const STATUS_ALIASES = {
+  'in-progress': 'doing',
+  'in_progress': 'doing',
+  'inprogress': 'doing',
+  'wip': 'doing',
+  'completed': 'done',
+  'complete': 'done',
+  'finished': 'done',
+  'pending': 'todo',
+  'open': 'todo',
+  'not-started': 'todo'
+}
+
+/**
+ * 归一 status，接受常见同义写法。
+ *
+ * 实测有模型传 `in_progress`（下划线写法）被拒——语义明确、没有歧义，
+ * 报错只会浪费一轮。真正的非法值仍报错并列出可用值。
+ *
+ * @param {unknown} value - 原始 status。
+ * @returns {'todo'|'doing'|'done'|'blocked'} 归一后的状态。
+ */
+export function coerceTaskStatus(value) {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  const status = STATUS_ALIASES[text] ?? text
+  if (!['todo', 'doing', 'done', 'blocked'].includes(status)) {
+    throw new Error(`status 必须是 todo / doing / done / blocked 之一（收到 ${JSON.stringify(value)}；`
+      + 'in_progress 会按 doing 处理，completed 会按 done 处理）')
+  }
+  return status
 }
 
 /**

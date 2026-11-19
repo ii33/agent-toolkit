@@ -115,4 +115,33 @@ await check('sh 走 bash -c，且能定位到 MSYS2 bash', async () => {
   assert.match(fake.calls[0].argv[0], /bash\.exe$/i)
 })
 
+
+console.log('切断 JSON 的那个坑（crop_image 报 position 4000）')
+
+await check('rawOutput: true 时返回未截断的原始输出', async () => {
+  // 旧实现只返回展示层的 head(4000)+tail(1000)：
+  // 图片侧车把裁剪结果以 base64 塞在同一行 JSON 里，拿它 JSON.parse 必然切在字符串中间：
+  //   Error: Unterminated string in JSON at position 4000
+  // 25000 个字符远超 5000 的展示上限。
+  const payload = JSON.stringify({ ok: true, data_b64: 'A'.repeat(25000) })
+  const fake = fakeSubprocess({ stdoutBytes: [payload] })
+  const ctx = { get: (name) => (name === 'subprocess' ? fake.service : undefined) }
+  const result = await execCapture(ctx, { signal: undefined }, {
+    argv: ['x'], cwd: 'C:/a', timeoutMs: 5000, rawOutput: true
+  })
+  assert.equal(result.truncated, true, '展示层仍应标注截断')
+  assert.ok(result.output.includes('省略'), 'output 仍是给模型看的截断版')
+  assert.equal(result.rawStdout, payload, 'rawStdout 必须是完整原文')
+  assert.doesNotThrow(() => JSON.parse(result.rawStdout), '完整原文必须能解析')
+})
+
+await check('不带 rawOutput 时没有 rawStdout（不额外占内存）', async () => {
+  const fake = fakeSubprocess({ stdoutBytes: ['hello'] })
+  const ctx = { get: (name) => (name === 'subprocess' ? fake.service : undefined) }
+  const result = await execCapture(ctx, { signal: undefined }, {
+    argv: ['x'], cwd: 'C:/a', timeoutMs: 5000
+  })
+  assert.equal('rawStdout' in result, false)
+})
+
 console.log(`\n${passed} 项通过`)
