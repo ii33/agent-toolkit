@@ -233,4 +233,70 @@ check('text() 运行期失败 → 返回空串，不抛出', () => {
   assert.equal(registered[0].text({ scope: {} }), '', '失败时必须返回空串而不是抛出')
 })
 
+console.log('检索触发条件（只在 web_search 真的可用时出现）')
+
+await check('web_search 可用 → 出现触发条件，且覆盖时效性与设计选型两类场景', () => {
+  // 背景：近 7 天 975 个回合里含搜索的只有 1.3%，搜索后平均只抓 0.57 个页面。
+  // 提示词原本没有任何"何时该搜"的条件，只有"搜了要引用"。
+  const text = renderCapabilities(['fs'], undefined, { webSearch: true })
+  assert.match(text, /web_search/u)
+  assert.match(text, /最新版本/u, "要覆盖时效性事实")
+  assert.match(text, /设计选型|已有方案|既有实现/u, "要覆盖开发与设计调研")
+  assert.match(text, /web_fetch|抓 2–3 个来源|抓 2-3 个来源/u, "要要求搜完读正文")
+})
+
+await check('web_search 不可用 → 不出现该行（不指向不存在的工具）', () => {
+  for (const options of [undefined, {}, { webSearch: false }]) {
+    const text = renderCapabilities(['fs'], undefined, options)
+    assert.equal(text.includes('web_search'), false, 'options=' + JSON.stringify(options) + ' 时不该出现')
+  }
+})
+
+await check('探测抛错时按不可用处理，且不向上抛', () => {
+  const registered = []
+  const ctx = {
+    systemPrompt: { context: (e) => registered.push(e) },
+    tools: { get: () => { throw new Error('boom') } },
+    logger: { warn() {} }
+  }
+  applyCapabilitiesContext(ctx, ['fs'], undefined)
+  const text = registered[0].text({ scope: {}, toolSet: {} })
+  assert.equal(text.includes('web_search'), false)
+})
+
+await check('探测到 web_search 时动态文本里带上触发条件', () => {
+  const registered = []
+  const ctx = {
+    systemPrompt: { context: (e) => registered.push(e) },
+    tools: { get: (name) => (name === 'web_search' ? { name } : undefined) },
+    logger: { warn() {} }
+  }
+  applyCapabilitiesContext(ctx, ['fs'], undefined)
+  const text = registered[0].text({ scope: {}, toolSet: {} })
+  assert.match(text, /web_search/u)
+})
+
+await check('toolSet 形态不符时退回不带 toolSet 的查询（真实服务上踩过）', () => {
+  // 真实 tools.get 实现是 toolSet === undefined ? view(scope).visible.get(name)
+  //                                        : toolSet.view(scope).get(name)
+  // 传一个没有 view 的 toolSet 会抛；不退回的话这一行永远不出现，等于静默失效。
+  const registered = []
+  const ctx = {
+    systemPrompt: { context: (e) => registered.push(e) },
+    tools: {
+      get: (name, scope, toolSet) => {
+        if (toolSet !== undefined) {
+          if (typeof toolSet.view !== 'function') throw new TypeError('toolSet.view is not a function')
+          return toolSet.view(scope).get(name)
+        }
+        return name === 'web_search' ? { name } : undefined
+      }
+    },
+    logger: { warn() {} }
+  }
+  applyCapabilitiesContext(ctx, ['fs'], undefined)
+  const text = registered[0].text({ scope: {}, toolSet: {} })
+  assert.match(text, /web_search/u, '应当退回并命中')
+})
+
 console.log(`\n${passed} 项通过`)

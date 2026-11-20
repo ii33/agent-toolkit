@@ -103,6 +103,7 @@
         config:
           fetch: true
           searchTimeoutMs: 60000
+          searchSummaryMaxChars: 2000
       - id: compaction
         name: cordis:group
         group: true

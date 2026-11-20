@@ -278,6 +278,15 @@ check('仓库里的补丁文件也不引用 rc.2 之外的变量', () => {
   }
 })
 
+check('两个补丁文件都带上搜索摘要上限（800 → 2000）', () => {
+  // 800 字符往往不足以判断"这条结果值不值得抓正文"，结果看起来没价值
+  // → 模型更少再搜、更少抓页面（实测搜索后平均只抓 0.57 页）。
+  for (const file of ['cordis.patch.yml', 'presets.generated.patch.yml']) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+    assert.match(text, /searchSummaryMaxChars:\s*2000/u, `${file} 缺少 searchSummaryMaxChars: 2000`)
+  }
+})
+
 // syncFromSettings：设置页的编辑 → 覆盖声明（这正是"保存成功但没反应"的那条路径）
 {
   const ctx = memoryContext()

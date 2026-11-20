@@ -150,6 +150,7 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+              searchSummaryMaxChars: 2000
           - id: compaction
             name: cordis:group
             group: true
@@ -165,4 +166,4 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-# preset_create: 2026-11-19T10:28:21.798Z
+# preset_create: 2026-11-19T23:52:46.304Z

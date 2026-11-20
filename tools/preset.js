@@ -140,6 +140,9 @@ export function renderPatch(state, overrides = []) {
       '            config:',
       '              fetch: true',
       '              searchTimeoutMs: 60000',
+      // 摘要上限从默认 800 提到 2000：800 字符往往不足以判断"这条结果值不值得抓正文"，
+      // 结果看起来没价值 → 模型更少再搜、也少抓页面（实测搜索后平均只抓 0.57 页）。
+      '              searchSummaryMaxChars: 2000',
       '          - id: compaction',
       '            name: cordis:group',
       '            group: true',
