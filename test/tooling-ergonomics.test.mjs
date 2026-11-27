@@ -299,4 +299,20 @@ await check('toolSet 形态不符时退回不带 toolSet 的查询（真实服�
   assert.match(text, /web_search/u, '应当退回并命中')
 })
 
+console.log('web_fetch 的抓取路径（CDN 会拒抓，实测 31% 失败）')
+
+await check('web_fetch 可用时提示改走 GitHub API，而不是 raw/CDN', () => {
+  // 实测：近 14 天 96 次 web_fetch 失败 31%，27 次 404 里 13 次 raw.githubusercontent.com、
+  // 1 次 cdn.jsdelivr.net；用官方 download_url 复测同样 404 —— 地址对、CDN 拒抓。
+  const text = renderCapabilities(['fs'], undefined, { webFetch: true })
+  assert.match(text, /api\.github\.com/u)
+  assert.match(text, /raw\.githubusercontent\.com/u)
+  assert.match(text, /cdn\.jsdelivr\.net/u)
+})
+
+await check('只有 web_search 时不提 raw 那条（避免无关噪音）', () => {
+  const text = renderCapabilities(['fs'], undefined, { webSearch: true })
+  assert.equal(text.includes('raw.githubusercontent.com'), false)
+})
+
 console.log(`\n${passed} 项通过`)
