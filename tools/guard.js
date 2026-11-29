@@ -100,7 +100,19 @@ export function apply(ctx) {
    * @param {object} agent - 发起调用的 agent。
    * @returns {boolean} 是否处于计划模式。
    */
-  const inPlanMode = (agent) => {
+  const inPlanMode = (agent, exec) => {
+    // 首选判据：计划模式从第一步起就准入 exit_plan_mode，
+    // 所以"当前 step 的 toolSet 里有它"就是最可靠的信号（与模型看到的工具同源）。
+    // `scope` 参数在 dsh-tools 里就是 agent 本身。
+    try {
+      const agentTools = agent?.ctx?.tools
+      if (exec?.toolSet !== undefined && typeof agentTools?.get === 'function') {
+        const admitted = agentTools.get('exit_plan_mode', exec.agent ?? agent, exec.toolSet)
+        if (admitted !== undefined) return true
+      }
+    } catch {
+      /* 退回服务状态 */
+    }
     try {
       const service = ctx.get('planMode')
       if (service === undefined || typeof service.get !== 'function') return false
@@ -125,7 +137,7 @@ export function apply(ctx) {
       if (agentCtx?.tools === undefined) return
       const dispose = agentCtx.effect(
         () => agentCtx.tools.guard((exec) =>
-          denyReasonFor(exec.name) ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent))
+          denyReasonFor(exec.name) ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent, exec))
         ),
         'agent-toolkit:ban-shell'
       )
