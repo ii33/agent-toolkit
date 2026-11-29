@@ -22,7 +22,8 @@ process.env.DSH_AGENTKIT_STATE_DIR = mkdtempSync(join(tmpdir(), 'agentkit-load-'
 
 const { shippedGenericCapabilities } = await import('./deps.mjs')
 const { apply } = await import('../index.js')
-const { BANNED_TOOL_NAMES, denyReasonFor } = await import('../tools/guard.js')
+const guardModule = await import('../tools/guard.js')
+const { BANNED_TOOL_NAMES, denyReasonFor } = guardModule
 
 /** harness 支持的 schema 子集（dsh-tools 的 JsonSchemaNode）。 */
 const ALLOWED_KEYS = new Set([
@@ -258,6 +259,37 @@ check('设置页的全局闸门与 preset 行的 tools 取交集', () => {
     : undefined)
   apply(ctx, { tools: ['fs', 'run', 'sh'] })
   assert.deepEqual(state.tools.map((tool) => tool.name).sort(), ['edit', 'list_dir', 'read', 'read_many', 'sh', 'write'])
+})
+
+console.log('计划模式下禁用 shell')
+
+await check('计划模式开启时 sh / pwsh / run 被拒，读写与检索照常', () => {
+  // 计划模式的定义是「只做只读探索」，但 sh 里一句重定向就能改进度 —— 实测模型
+  // 在探索阶段很容易为了「看一眼」执行带副作用的命令，所以直接禁掉 shell 能力。
+  const { planModeShellReason } = guardModule
+  for (const name of ['sh', 'pwsh', 'run']) {
+    assert.equal(typeof planModeShellReason(name, true), "string", `${name} 在计划模式下应被拒绝`)
+    assert.equal(planModeShellReason(name, false), undefined, `${name} 在普通模式下应放行`)
+  }
+  for (const name of ['read', 'grep', 'glob', 'list_dir', 'web_fetch', 'edit']) {
+    assert.equal(planModeShellReason(name, true), undefined, `${name} 不应被计划模式拦截`)
+  }
+})
+
+await check('拒绝理由要给出可行替代，而不是只说不行', () => {
+  const { planModeShellReason } = guardModule
+  const reason = planModeShellReason('sh', true)
+  assert.match(reason, /read/)
+  assert.match(reason, /grep|glob|list_dir/)
+  assert.match(reason, /退出计划模式/)
+})
+
+await check('既有的 cmd / powershell 禁令不受计划模式影响', () => {
+  const { denyReasonFor, planModeShellReason } = guardModule
+  for (const name of ['cmd', 'powershell']) {
+    assert.equal(typeof denyReasonFor(name), "string", `${name} 任何时候都应被拒`)
+    assert.equal(planModeShellReason(name, false), undefined, "计划的开关不应改变这条")
+  }
 })
 
 console.log(`\n${passed} 项通过`)

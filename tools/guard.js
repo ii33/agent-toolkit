@@ -45,6 +45,32 @@ const REASON = '本 agent 禁用 Windows PowerShell 5.1 与 cmd（引号、编�
   + '请改用 sh（bash，POSIX）、pwsh（PowerShell 7，UTF-8）或 run（argv 直连，不需要引号转义）。'
 
 /**
+ * 计划模式下**一并禁用**的 shell 工具。
+ *
+ * 计划模式的定义是"只做只读探索，不改文件、不执行会改动状态的命令"，
+ * 但 `sh` / `pwsh` 里顺手一句 `> file`、`rm`、`git checkout` 就能改状态，
+ * 而且模型在探索阶段很容易为了"看一眼"而执行带副作用的命令。
+ * `run` 是 argv 直连，等价于任意进程执行，同样算 shell 能力。
+ */
+export const PLAN_MODE_SHELL_TOOLS = ['sh', 'pwsh', 'run']
+
+/**
+ * 计划模式下的 shell 拒绝理由（纯函数，便于自测）。
+ *
+ * @param {string} name - 工具名。
+ * @param {boolean} active - 该 agent 当前是否处于计划模式。
+ * @returns {string|undefined} 拒绝理由；undefined 表示放行。
+ */
+export function planModeShellReason(name, active) {
+  if (active !== true) return undefined
+  if (!PLAN_MODE_SHELL_TOOLS.includes(name)) return undefined
+  return `计划模式下禁用 shell（${PLAN_MODE_SHELL_TOOLS.join(' / ')}）：计划模式只做只读探索，`
+    + 'shell 一句重定向就能改动状态。'
+    + '请改用 read / grep / glob / list_dir 读代码；需要外部资料用 web_search / web_fetch。'
+    + '确认方案、退出计划模式后再执行命令。'
+}
+
+/**
  * 判断一个工具名是否应被拒绝（纯函数，便于自测）。
  * @param {string} name - 工具名。
  * @returns {string|undefined} 拒绝理由；undefined 表示放行。
@@ -60,6 +86,31 @@ export function denyReasonFor(name) {
 export function apply(ctx) {
   const disposers = new Map()
 
+  /**
+   * 该 agent 是否处于计划模式。
+   *
+   * 读 `@deepseek-ai/dsh-plan-mode` 的 `planMode.get(agent)`，返回
+   * `{ active, pending? }`：`active` 是已记录状态，`pending` 是本轮刚切换、
+   * 下一步才生效的选择。两者都算"要在计划模式里"，否则用户刚点计划模式、
+   * 同轮里 shell 仍会放行。
+   *
+   * 服务缺失（别的预设没挂计划模式）或任何异常一律按"不是计划模式"处理：
+   * 这是加固手段，不能因为探测失败把普通会话的 shell 也禁掉。
+   *
+   * @param {object} agent - 发起调用的 agent。
+   * @returns {boolean} 是否处于计划模式。
+   */
+  const inPlanMode = (agent) => {
+    try {
+      const service = ctx.get('planMode')
+      if (service === undefined || typeof service.get !== 'function') return false
+      const state = service.get(agent)
+      return state?.active === true || state?.pending === true
+    } catch {
+      return false
+    }
+  }
+
   // 插件卸载时清掉所有按 agent 注册的 guard。
   ctx.effect(() => () => {
     for (const dispose of disposers.values()) dispose()
@@ -73,7 +124,9 @@ export function apply(ctx) {
       const agentCtx = agent?.ctx
       if (agentCtx?.tools === undefined) return
       const dispose = agentCtx.effect(
-        () => agentCtx.tools.guard((exec) => denyReasonFor(exec.name)),
+        () => agentCtx.tools.guard((exec) =>
+          denyReasonFor(exec.name) ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent))
+        ),
         'agent-toolkit:ban-shell'
       )
       disposers.set(agent, dispose)
