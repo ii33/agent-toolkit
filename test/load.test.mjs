@@ -294,4 +294,31 @@ await check('既有的 cmd / powershell 禁令不受计划模式影响', () => {
   }
 })
 
+console.log('计划模式状态以会话日志为准')
+
+await check('plan/mode 事件决定状态，退出后立刻恢复', async () => {
+  const { planModeActive } = await import('../lib/plan-mode-state.js')
+  const events = [{ type: 'turn/start', data: {} }]
+  const session = { seq: 1, ownEvents: () => events }
+  const agent = { session }
+  const add = (event) => { events.push(event); session.seq += 1 }
+
+  // 没进过计划模式 → false；进入 → true；退出 → 立刻回到 false。
+  // 这一条防的是「退出后仍被禁」：曾用 exit_plan_mode 的工具准入当判据，
+  // 而该准入是粘性的（进过就永久留在集合里），导致退出后 shell 仍被拦。
+  assert.equal(planModeActive(agent), false)
+  add({ type: 'plan/mode', data: { active: true } })
+  assert.equal(planModeActive(agent), true)
+  add({ type: 'tool/call', data: {} })
+  assert.equal(planModeActive(agent), true)
+  add({ type: 'plan/mode', data: { active: false } })
+  assert.equal(planModeActive(agent), false)
+})
+
+await check('无法判定时返回 undefined（让调用方回退，而不是猜）', async () => {
+  const { planModeActive } = await import('../lib/plan-mode-state.js')
+  assert.equal(planModeActive({}), undefined)
+  assert.equal(planModeActive({ session: { seq: 1 } }), undefined)
+})
+
 console.log(`\n${passed} 项通过`)

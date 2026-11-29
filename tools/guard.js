@@ -19,6 +19,8 @@
  * @module @local/dsh-agent-toolkit/guard
  */
 
+import { planModeActive } from '../lib/plan-mode-state.js'
+
 /** 只依赖工具注册表。 */
 export const inject = ['tools']
 
@@ -101,18 +103,11 @@ export function apply(ctx) {
    * @returns {boolean} 是否处于计划模式。
    */
   const inPlanMode = (agent, exec) => {
-    // 首选判据：计划模式从第一步起就准入 exit_plan_mode，
-    // 所以"当前 step 的 toolSet 里有它"就是最可靠的信号（与模型看到的工具同源）。
-    // `scope` 参数在 dsh-tools 里就是 agent 本身。
-    try {
-      const agentTools = agent?.ctx?.tools
-      if (exec?.toolSet !== undefined && typeof agentTools?.get === 'function') {
-        const admitted = agentTools.get('exit_plan_mode', exec.agent ?? agent, exec.toolSet)
-        if (admitted !== undefined) return true
-      }
-    } catch {
-      /* 退回服务状态 */
-    }
+    // 首选：会话日志里的 plan/mode 事件（唯一直接、无歧义的状态源）。
+    // 不查工具集合 —— exit_plan_mode 的准入是粘性的，表示"进过"而非"现在在"。
+    const fromLog = planModeActive(agent)
+    if (fromLog !== undefined) return fromLog
+    // 回退：服务状态。作用域取不到服务时返回 undefined，按"不是计划模式"处理。
     try {
       const service = ctx.get('planMode')
       if (service === undefined || typeof service.get !== 'function') return false
