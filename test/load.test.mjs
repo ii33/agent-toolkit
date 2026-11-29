@@ -267,7 +267,9 @@ await check('计划模式开启时 sh / pwsh / run 被拒，读写与检索照�
   // 计划模式的定义是「只做只读探索」，但 sh 里一句重定向就能改进度 —— 实测模型
   // 在探索阶段很容易为了「看一眼」执行带副作用的命令，所以直接禁掉 shell 能力。
   const { planModeShellReason } = guardModule
-  for (const name of ['sh', 'pwsh', 'run']) {
+  // 名单要覆盖出货工具名（bash）与本工具集的名字（sh/pwsh/run）：
+  // standard 预设里出货 bash 与本工具集的 sh 可能同时存在，漏一个就等于没拦。
+  for (const name of ['sh', 'bash', 'pwsh', 'run', 'shell', 'cmd', 'powershell']) {
     assert.equal(typeof planModeShellReason(name, true), "string", `${name} 在计划模式下应被拒绝`)
     assert.equal(planModeShellReason(name, false), undefined, `${name} 在普通模式下应放行`)
   }

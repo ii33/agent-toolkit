@@ -21,7 +21,8 @@
     ".": "./index.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./global-plan-guard": "./lib/global-plan-guard.js"
   },
   "files": [
     "index.js",

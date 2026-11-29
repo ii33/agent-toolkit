@@ -52,7 +52,7 @@ const REASON = '本 agent 禁用 Windows PowerShell 5.1 与 cmd（引号、编�
  * 而且模型在探索阶段很容易为了"看一眼"而执行带副作用的命令。
  * `run` 是 argv 直连，等价于任意进程执行，同样算 shell 能力。
  */
-export const PLAN_MODE_SHELL_TOOLS = ['sh', 'pwsh', 'run']
+export const PLAN_MODE_SHELL_TOOLS = ['sh', 'bash', 'pwsh', 'run', 'shell', 'cmd', 'powershell']
 
 /**
  * 计划模式下的 shell 拒绝理由（纯函数，便于自测）。
