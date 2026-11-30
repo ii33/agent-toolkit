@@ -23,7 +23,7 @@ process.env.DSH_AGENTKIT_STATE_DIR = mkdtempSync(join(tmpdir(), 'agentkit-load-'
 const { shippedGenericCapabilities } = await import('./deps.mjs')
 const { apply } = await import('../index.js')
 const guardModule = await import('../tools/guard.js')
-const { BANNED_TOOL_NAMES, denyReasonFor } = guardModule
+const { BANNED_TOOL_NAMES, denyReasonFor, planModeShellReason } = guardModule
 
 /** harness 支持的 schema 子集（dsh-tools 的 JsonSchemaNode）。 */
 const ALLOWED_KEYS = new Set([
@@ -232,7 +232,14 @@ check('禁令名单绝不能命中本工具集自己的工具（否则自家 she
 check('禁 shell：禁 powershell/cmd，放行 pwsh/sh', () => {
   assert.equal(typeof denyReasonFor('powershell', true), 'string')
   assert.equal(typeof denyReasonFor('cmd', true), 'string')
-  assert.equal(typeof denyReasonFor('terminal_open', true), 'string')
+    // 终端类工具曾被一并禁用（那时它们不可控）；持久终端成为官方 bundle 后解禁：
+    // 现在终端只在**计划模式**下被拦（见 PLAN_MODE_SHELL_TOOLS），普通模式放行。
+    assert.equal(denyReasonFor('terminal_open', true), undefined)
+    assert.equal(denyReasonFor('terminal_send', true), undefined)
+    assert.equal(typeof planModeShellReason('terminal_open', true), 'string')
+    assert.equal(typeof planModeShellReason('terminal_send', true), 'string')
+    assert.equal(planModeShellReason('terminal_read', true), undefined)
+    assert.equal(planModeShellReason('terminal_close', true), undefined)
   assert.equal(denyReasonFor('pwsh', true), undefined)
   assert.equal(denyReasonFor('sh', true), undefined)
   assert.equal(denyReasonFor('run', true), undefined)
