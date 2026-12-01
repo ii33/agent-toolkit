@@ -97,7 +97,12 @@
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
             config:
-              includeDefaultRoots: false
+              # 必须是 true：只认 customSkillDirs 时，一旦那条路没扫到（实测
+              # generic 预设里 grill-me 始终不出现，而 standard 预设扫默认根
+              # 立刻就能看到），技能清单会**静默为空**，模型根本不知道有这个技能。
+              # 打开后兜底四处：<cwd>/.dsh/skills、<cwd>/.agents/skills、
+              # ~/.dsh/skills、~/.agents/skills，外加随包内置。
+              includeDefaultRoots: true
               customSkillDirs:
                 - 'C:\a\ai\agent\1\.dsh\skills'
               watch: true
