@@ -20,6 +20,7 @@
  */
 
 import { planModeActive } from '../lib/plan-mode-state.js'
+import { applyPlanGrill } from '../lib/plan-grill.js'
 
 /** 只依赖工具注册表。 */
 export const inject = ['tools']
@@ -88,6 +89,10 @@ export function denyReasonFor(name) {
  * @param {object} ctx - preset 作用域的插件上下文。
  */
 export function apply(ctx) {
+  // 计划模式期间把 grill-me 正文直接注入系统提示：技能清单只有一句描述，
+  // 模型是否调用 skill 取决于它自己的判断，而计划模式的提示词又压着不让推演。
+  applyPlanGrill(ctx)
+
   const disposers = new Map()
 
   /**

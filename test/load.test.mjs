@@ -328,4 +328,38 @@ await check('无法判定时返回 undefined（让调用方回退，而不是猜
   assert.equal(planModeActive({ session: { seq: 1 } }), undefined)
 })
 
+console.log('计划模式自动注入 grill-me 技能')
+
+await check('注入段落只在计划模式下有正文', async () => {
+  const { applyPlanGrill } = await import('../lib/plan-grill.js')
+  const sections = []
+  const fakeCtx = {
+    systemPrompt: { section: (def) => { sections.push(def); return () => {} }, getSectionOrder: () => 500 },
+    effect: (fn) => fn()
+  }
+  applyPlanGrill(fakeCtx)
+  assert.equal(sections.length, 1, '应注册一个段落')
+  assert.equal(sections[0].name, 'agentkit:plan-grill')
+
+  const events = [{ type: 'turn/start', data: {} }, { type: 'plan/mode', data: { active: true } }]
+  const agent = { session: { seq: 2, ownEvents: () => events } }
+  const injected = sections[0].text({ agent })
+  assert.ok(injected.length > 300, `计划模式下应注入正文，实际 ${injected.length} 字符`)
+  assert.match(injected, /grill-me/)
+
+  // 退出计划模式后必须立刻变空：否则盘问纪律会一直压在普通对话上。
+  events.push({ type: 'plan/mode', data: { active: false } })
+  const exited = { session: { seq: 3, ownEvents: () => events } }
+  assert.equal(sections[0].text({ agent: exited }), '')
+  assert.equal(sections[0].text({}), '')
+})
+
+await check('技能正文去掉 frontmatter 且能读回', async () => {
+  const { readSkillBody, stripFrontmatter } = await import('../lib/plan-grill.js')
+  assert.equal(stripFrontmatter('---\nname: x\n---\n\n正文').trim(), '正文')
+  const body = readSkillBody()
+  assert.ok(body.length > 200, '应读到技能正文')
+  assert.equal(body.startsWith('---'), false)
+})
+
 console.log(`\n${passed} 项通过`)
