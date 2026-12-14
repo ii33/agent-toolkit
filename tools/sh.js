@@ -10,7 +10,7 @@
  *
  * @module @local/dsh-doc-pipeline/sh
  */
-import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, execCapture, execStreaming } from '../lib/exec.js'
+import { MAX_TIMEOUT_MS, SHELL_SYNC_TIMEOUT_MS, execCapture, execStreaming, shellSyncTimeoutMs } from '../lib/exec.js'
 import { startAsJob } from '../lib/job-adopt.js'
 import { assertShellAllowed } from '../lib/shell-ban.js'
 import { requireString } from '../lib/fs-common.js'
@@ -70,7 +70,7 @@ function shDefinition(ctx) {
             + '这里留给管道串联、通配与调用程序。'
         },
         cwd: { type: 'string', description: '工作目录（宿主路径）；相对路径按当前会话工作目录解析（Windows 上也接受 `/c/...` 形式），必须存在且是目录；省略则用当前会话工作目录。' },
-        timeout_ms: { type: 'number', description: `超时毫秒数。默认 ${DEFAULT_TIMEOUT_MS / 1000} 秒，**最大 ${MAX_TIMEOUT_MS / 1000} 秒（${MAX_TIMEOUT_MS / 60000} 分钟）**，超过会被拒绝。要跑更久请用 background: true。` },
+        timeout_ms: { type: 'number', description: `超时毫秒数。默认只同步等 ${SHELL_SYNC_TIMEOUT_MS / 1000} 秒，超时**自动转成后台作业**并返回 job_id（不再阻塞会话）；**最大 ${MAX_TIMEOUT_MS / 1000} 秒（${MAX_TIMEOUT_MS / 60000} 分钟）**。明知很慢请直接用 run_in_background: true。` },
         run_in_background: {
           type: 'boolean',
           description: '不阻塞会话：命令转成后台作业立即返回作业 id（不用等它跑完）。'
@@ -117,7 +117,7 @@ function shDefinition(ctx) {
       // command 是真正的命令行 → 本地命令位置检查适用（引号内的数据已被剔除）
       assertShellAllowed(command, 'sh')
       const cwd = resolveCallCwd(ctx, exec, args?.cwd)
-      const timeoutMs = args?.timeout_ms === undefined ? DEFAULT_TIMEOUT_MS : Number(args.timeout_ms)
+      const timeoutMs = args?.timeout_ms === undefined ? shellSyncTimeoutMs(ctx) : Number(args.timeout_ms)
       const bash = await resolveBash(ctx, exec)
       // 后台模式：启动后立刻返回，不阻塞会话
       if (args?.run_in_background === true) {
@@ -145,11 +145,14 @@ function shDefinition(ctx) {
         command: command.length > 200 ? `${command.slice(0, 200)}…` : command,
         exit_code: result.exitCode,
         ...(result.signal === undefined ? {} : { signal: result.signal }),
-        duration_ms: result.durationMs,
-        timed_out: result.timedOut,
-        truncated: result.truncated,
-        output: result.output
-      }
+          duration_ms: result.durationMs,
+          ...(result.backgroundJobId === undefined ? {} : { job_id: result.backgroundJobId, background: true }),
+          timed_out: result.timedOut,
+          truncated: result.truncated,
+          output: result.backgroundJobId === undefined
+            ? result.output
+            : `已在后台继续运行：作业 ${result.backgroundJobId}（命令超过同步等待上限，已自动转后台；用 job_output 读输出）`
+        }
     },
     presentCall(args) {
       return { card: 'terminal', title: String(args.command).slice(0, 120), description: 'bash（非 PowerShell）' }

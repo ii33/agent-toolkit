@@ -15,7 +15,7 @@
  */
 import { accessSync, constants } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
-import { DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, execCapture, execStreaming } from '../lib/exec.js'
+import { MAX_TIMEOUT_MS, SHELL_SYNC_TIMEOUT_MS, execCapture, execStreaming, shellSyncTimeoutMs } from '../lib/exec.js'
 import { startAsJob } from '../lib/job-adopt.js'
 import { assertRemoteShellAllowed } from '../lib/shell-ban.js'
 import { cwdFor, requireString } from '../lib/fs-common.js'
@@ -148,7 +148,7 @@ function pwshDefinition(ctx) {
       properties: {
         script: { type: 'string', description: '要执行的 PowerShell 脚本（不需要外层引号转义）。' },
         cwd: { type: 'string', description: '工作目录（宿主路径）；相对路径按当前会话工作目录解析（Windows 上也接受 `/c/...` 形式），必须存在且是目录；省略则用当前会话工作目录。' },
-        timeout_ms: { type: 'number', description: `超时毫秒数。默认 ${DEFAULT_TIMEOUT_MS / 1000} 秒，**最大 ${MAX_TIMEOUT_MS / 1000} 秒（${MAX_TIMEOUT_MS / 60000} 分钟）**，超过会被拒绝。要跑更久请用 run_in_background: true。` },
+        timeout_ms: { type: 'number', description: `超时毫秒数。默认只同步等 ${SHELL_SYNC_TIMEOUT_MS / 1000} 秒，超时**自动转成后台作业**并返回 job_id（不再阻塞会话）；**最大 ${MAX_TIMEOUT_MS / 1000} 秒（${MAX_TIMEOUT_MS / 60000} 分钟）**。明知很慢请直接用 run_in_background: true。` },
         run_in_background: {
           type: 'boolean',
           description: '不阻塞会话：脚本转成后台作业立即返回作业 id（不用等它跑完）。'
@@ -191,7 +191,7 @@ function pwshDefinition(ctx) {
     async execute(args, exec) {
       const script = requireString(args?.script, 'script')
       const cwd = resolveCallCwd(ctx, exec, args?.cwd)
-      const timeoutMs = args?.timeout_ms === undefined ? DEFAULT_TIMEOUT_MS : Number(args.timeout_ms)
+      const timeoutMs = args?.timeout_ms === undefined ? shellSyncTimeoutMs(ctx) : Number(args.timeout_ms)
       // 远程主机同样禁 powershell 5.1 / cmd（本工具是 pwsh 7，但脚本里可能去调 ssh + cmd）
       assertRemoteShellAllowed(script, 'pwsh')
       const pwsh = await resolvePwsh(ctx, exec)
@@ -230,11 +230,14 @@ function pwshDefinition(ctx) {
       return {
         script: script.length > 200 ? `${script.slice(0, 200)}…` : script,
         exit_code: result.exitCode,
-        duration_ms: result.durationMs,
-        timed_out: result.timedOut,
-        truncated: result.truncated,
-        output: result.output
-      }
+          duration_ms: result.durationMs,
+          ...(result.backgroundJobId === undefined ? {} : { job_id: result.backgroundJobId, background: true }),
+          timed_out: result.timedOut,
+          truncated: result.truncated,
+          output: result.backgroundJobId === undefined
+            ? result.output
+            : `已在后台继续运行：作业 ${result.backgroundJobId}（命令超过同步等待上限，已自动转后台；用 job_output 读输出）`
+        }
     },
     presentCall(args) {
       return { card: 'terminal', title: String(args.script).slice(0, 120), description: 'pwsh (PowerShell 7)' }

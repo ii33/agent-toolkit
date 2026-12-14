@@ -25,9 +25,8 @@ const { apply } = await import('../index.js')
 const guardModule = await import('../tools/guard.js')
   const {
     BANNED_TOOL_NAMES, JOB_WAIT_LIMIT_MS, SHELL_WAIT_LIMIT_S,
-    SLEEP_BUDGET_MAX_CALLS, SLEEP_BUDGET_MAX_SECONDS, SLEEP_BUDGET_WINDOW_MS,
-    denyReasonFor, jobWaitReason, planModeShellReason, sleepBudgetExceeded,
-    sleepSecondsIn, sleepWaitReason, standaloneWaitSeconds
+    denyReasonFor, jobWaitReason, planModeShellReason,
+    sleepWaitReason, standaloneWaitSeconds
   } = guardModule
 
 /** harness 支持的 schema 子集（dsh-tools 的 JsonSchemaNode）。 */
@@ -375,7 +374,8 @@ await check('注入段落只在计划模式下有正文', async () => {
     const longWait = jobWaitReason('job_output', { wait: true, timeout_ms: 600_000 })
     assert.equal(typeof longWait, 'string', '超过 60 秒的等待必须被拒绝')
     assert.match(longWait, /不得超过 60 秒/)
-    assert.match(longWait, /自动唤醒/, '拒绝理由要给出正确做法，不能只说不行')
+    assert.match(longWait, /唤醒/, '拒绝理由要给出正确做法，不能只说不行')
+    assert.match(longWait, /结束本回合/, '要明确告诉模型：没有别的事就结束回合')
 
     assert.equal(jobWaitReason('job_output', { wait: true, timeout_ms: 60_000 }), undefined, '恰好 60 秒放行')
     assert.equal(jobWaitReason('job_output', { wait: true }), undefined, '不传 timeout_ms 时默认 30 秒，放行')
@@ -394,7 +394,8 @@ await check('注入段落只在计划模式下有正文', async () => {
     const longSleep = sleepWaitReason('sh', { command: 'sleep 60' })
     assert.equal(typeof longSleep, 'string', 'sleep 60 必须被拒绝')
     assert.match(longSleep, /不要用 sleep 干等/)
-    assert.match(longSleep, /自动唤醒/, '拒绝理由要给出替代做法')
+    assert.match(longSleep, /唤醒/, '拒绝理由要给出替代做法')
+    assert.match(longSleep, /结束本回合/, '要明确告诉模型：没有别的事就结束回合')
 
     assert.equal(typeof sleepWaitReason('pwsh', { command: 'Start-Sleep -Seconds 120' }), 'string')
     assert.equal(typeof sleepWaitReason('sh', { command: 'sleep 30 && echo done' }), 'string', '后面跟一句 echo 仍算纯等待')
@@ -410,31 +411,23 @@ await check('注入段落只在计划模式下有正文', async () => {
     assert.equal(standaloneWaitSeconds(undefined), 0)
   })
 
-  await check('跨轮次 sleep 预算：连跑「睡一下再 ssh 查」会被拦', async () => {
-    // 实测的坏习惯：`sleep 13; timeout 60 ssh … tail log` 连跑十几次查下载进度。
-    // 单次都有"真实工作"（ssh），纯等待规则会放行，但它把整轮会话钉住了。
-    const pollCommand = 'sleep 13; timeout 60 ssh -o ConnectTimeout=20 host tail -1 log'
-    assert.equal(sleepSecondsIn(pollCommand), 13)
-    assert.equal(sleepSecondsIn('ls -la'), 0)
-    assert.equal(sleepSecondsIn('Start-Sleep -Milliseconds 500'), 0.5)
+  await check('shell 同步只等 20 秒：超时自动转后台，不再长时间阻塞', async () => {
+    const { SHELL_SYNC_TIMEOUT_MS, shellSyncTimeoutMs } = await import('../lib/exec.js')
+    assert.equal(SHELL_SYNC_TIMEOUT_MS, 20_000)
+    // 有后台作业能力 → 20 秒后自动转后台
+    assert.equal(shellSyncTimeoutMs({ get: (k) => (k === 'jobs' ? { start() {} } : undefined) }), 20_000)
+    // 没有后台作业能力 → 退回 120 秒（转不了后台，过早超时只会把命令杀掉）
+    assert.equal(shellSyncTimeoutMs({ get: () => undefined }), 120_000)
+    assert.equal(shellSyncTimeoutMs({ get: () => { throw new Error('no service') } }), 120_000)
 
-    assert.equal(SLEEP_BUDGET_MAX_CALLS, 3)
-    assert.equal(SLEEP_BUDGET_MAX_SECONDS, 30)
-    assert.equal(SLEEP_BUDGET_WINDOW_MS, 10 * 60_000)
-
-    const now = Date.now()
-    const history = []
-    const results = []
-    for (let i = 1; i <= 4; i += 1) {
-      history.push({ at: now - (4 - i) * 30_000, seconds: 13 })
-      results.push(sleepBudgetExceeded(history, now))
+    // 工具描述必须告诉模型"超时会转后台"，否则它看到超时只会重试
+    const { ctx, state } = fakeCtx()
+    apply(ctx, { tools: Object.keys(EXPECTED) })
+    for (const name of ['sh', 'pwsh', 'run']) {
+      const tool = state.tools.find((entry) => entry.name === name)
+      assert.ok(tool, `缺少工具 ${name}`)
+      assert.match(tool.parameters.properties.timeout_ms.description, /自动转成后台作业/)
     }
-    assert.equal(results[0].exceeded, false, '第 1 次放行')
-    assert.equal(results[1].exceeded, false, '第 2 次放行')
-    assert.equal(results[2].exceeded, true, '第 3 次累计 39 秒，必须拦')
-    assert.equal(results[3].count, 4)
-    // 窗口外的旧记录不算数：否则一次长 sleep 会让会话永久被拦。
-    assert.equal(sleepBudgetExceeded([{ at: now - SLEEP_BUDGET_WINDOW_MS - 1, seconds: 600 }], now).exceeded, false)
   })
 
   console.log(`\n${passed} 项通过`)

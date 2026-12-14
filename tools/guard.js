@@ -114,9 +114,9 @@ export function jobWaitReason(name, args) {
   const ms = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(ms) || ms <= JOB_WAIT_LIMIT_MS) return undefined
   return `job_output 的等待不得超过 ${JOB_WAIT_LIMIT_MS / 1000} 秒（收到 ${ms} 毫秒）。`
-    + '后台作业**完成时会自动唤醒会话并送回输出**，不需要站着等：'
-    + '先去做别的步骤，完成后通知自然会到；若确实要确认进度，'
-    + `用 job_output({ job_id, wait: true, timeout_ms: ${JOB_WAIT_LIMIT_MS} }) 或直接不带 wait 查看当前输出。`
+    + '后台作业**完成时会自动开一个新回合唤醒你**，不需要站着等：'
+    + '没有别的任务就**直接结束本回合**（不要再调用工具）；'
+    + '要立刻看进度用不带 wait 的 job_output。'
 }
 
 /**
@@ -198,55 +198,9 @@ export function sleepWaitReason(name, args) {
   const seconds = standaloneWaitSeconds(commandTextOf(name, args))
   if (seconds === 0) return undefined
   return `不要用 sleep 干等（检测到 ${seconds} 秒的纯等待）。`
-    + '后台作业**完成时会自动唤醒会话并送回输出**，不需要 sleep 轮询：'
-    + '起完作业就继续做别的步骤，完成通知会自己到；要立刻看进度用 job_output（不带 wait，或 wait 且 timeout_ms ≤ 60000）。'
-    + '确实需要轮询时把 sleep 写进循环里（while …; do sleep 5; done），它是脚本的一部分而不是空转等待。'
-}
-
-/**
- * 一次命令里所有 sleep 语句的秒数之和（不管它还干了别的事）。
- *
- * `sleep 13; timeout 60 ssh host tail log` 这类"睡一下再 ssh 查进度"的命令，
- * 单看每次都有真实工作、不算纯等待，但一轮对话里连跑十几次，就是把会话钉住了。
- * 这个函数给跨轮次记账用。
- *
- * @param {string|undefined} command - 命令行文本。
- * @returns {number} sleep 秒数总和；0 表示没有 sleep。
- */
-export function sleepSecondsIn(command) {
-  if (typeof command !== 'string' || command.trim() === '') return 0
-  let total = 0
-  for (const segment of command.split(/;|&&|\|\||\n/u)) {
-    const text = segment.trim()
-    if (text === '') continue
-    const millis = SLEEP_MILLIS.exec(text)
-    if (millis !== null) { total += Number(millis[1]) / 1000; continue }
-    const statement = SLEEP_STATEMENT.exec(text)
-    if (statement !== null) { total += Number(statement[1]) }
-  }
-  return total
-}
-
-/** 轮询预算：统计窗口、窗口内允许的总秒数与次数。 */
-export const SLEEP_BUDGET_WINDOW_MS = 10 * 60_000
-export const SLEEP_BUDGET_MAX_SECONDS = 30
-export const SLEEP_BUDGET_MAX_CALLS = 3
-
-/**
- * 按会话统计 sleep 轮询是否超预算（纯函数，便于自测）。
- *
- * @param {{at: number, seconds: number}[]} history - 该会话已记录的 sleep 调用。
- * @param {number} [now] - 当前时间。
- * @returns {{exceeded: boolean, count: number, totalSeconds: number}} 统计结果。
- */
-export function sleepBudgetExceeded(history, now = Date.now()) {
-  const recent = (history ?? []).filter((entry) => now - entry.at <= SLEEP_BUDGET_WINDOW_MS)
-  const totalSeconds = recent.reduce((sum, entry) => sum + entry.seconds, 0)
-  return {
-    exceeded: recent.length > SLEEP_BUDGET_MAX_CALLS || totalSeconds > SLEEP_BUDGET_MAX_SECONDS,
-    count: recent.length,
-    totalSeconds
-  }
+    + '后台作业**完成时会自动开一个新回合唤醒你**：起完作业若没有别的任务，'
+    + '就**直接结束本回合**，不要用 sleep 空转。'
+    + '确实需要轮询时把轮询写进后台作业的命令里（while …; do sleep 5; done），而不是在会话里睡。'
 }
 
 /**
@@ -290,33 +244,6 @@ export function apply(ctx) {
     }
   }
 
-  // 每个 agent 的 sleep 轮询账本：跨轮次累计。
-  // 单次看"睡 13 秒再 ssh 查一次"都有真实工作，但一轮对话连跑十几次就把会话钉住了。
-  const sleepLedger = new WeakMap()
-
-  /**
-   * 跨轮次 sleep 预算：超了就拒绝，并指向后台作业。
-   * @param {object|undefined} agent - 发起调用的 agent。
-   * @param {object} exec - 工具执行上下文。
-   * @returns {string|undefined} 拒绝理由；undefined 表示放行。
-   */
-  const sleepBudgetReason = (agent, exec) => {
-    if (exec.name !== 'sh' && exec.name !== 'pwsh' && exec.name !== 'run') return undefined
-    const seconds = sleepSecondsIn(commandTextOf(exec.name, exec.arguments))
-    if (seconds === 0) return undefined
-    const key = agent ?? {}
-    const now = Date.now()
-    const history = (sleepLedger.get(key) ?? []).filter((entry) => now - entry.at <= SLEEP_BUDGET_WINDOW_MS)
-    history.push({ at: now, seconds })
-    sleepLedger.set(key, history)
-    const budget = sleepBudgetExceeded(history, now)
-    if (!budget.exceeded) return undefined
-    return `最近 ${Math.round(SLEEP_BUDGET_WINDOW_MS / 60_000)} 分钟内你已经用 sleep 轮询 ${budget.count} 次、`
-      + `累计 ${budget.totalSeconds} 秒。不要用"睡一会儿再 ssh 查进度"的方式等远程任务：`
-      + '把整件事做成**一个后台作业**（run_in_background: true，轮询循环写在命令里），'
-      + '作业完成会自动唤醒会话并送回输出；中途要看进度用 job_output 读当前输出。'
-  }
-
   // 插件卸载时清掉所有按 agent 注册的 guard。
   ctx.effect(() => () => {
     for (const dispose of disposers.values()) dispose()
@@ -334,7 +261,6 @@ export function apply(ctx) {
           denyReasonFor(exec.name)
           ?? jobWaitReason(exec.name, exec.arguments)
           ?? sleepWaitReason(exec.name, exec.arguments)
-          ?? sleepBudgetReason(exec.agent ?? agent, exec)
           ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent, exec))
         ),
         'agent-toolkit:ban-shell'
