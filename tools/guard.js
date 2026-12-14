@@ -85,6 +85,125 @@ export function denyReasonFor(name) {
 }
 
 /**
+ * `job_output` 允许的最长等待。
+ *
+ * 后台作业的设计意图是**不阻塞会话**：作业完成会主动唤醒并送回输出
+ * （实测：20 秒作业在无人查询的情况下自动把结果推给会话）。
+ * 但模型经常给 `wait: true` 配 600–1800 秒的 `timeout_ms`，把整轮对话钉死，
+ * 这是"等待"用法的问题，不是机制的问题（全库 3446 次 wait 调用里 3406 次超过 60 秒）。
+ *
+ * 因此这里只放行"短确认"（≤60 秒），更长的等待直接拒绝并给出正确做法。
+ */
+export const JOB_WAIT_LIMIT_MS = 60_000
+
+/**
+ * 判断一次 `job_output` 调用是否因为"等太久"应被拒绝（纯函数，便于自测）。
+ *
+ * 只拦显式 `wait: true`：不带 wait 的调用本来就不阻塞，无需干预。
+ *
+ * @param {string} name - 工具名。
+ * @param {object|undefined} args - 工具参数。
+ * @returns {string|undefined} 拒绝理由；undefined 表示放行。
+ */
+export function jobWaitReason(name, args) {
+  if (name !== 'job_output') return undefined
+  if (args?.wait !== true) return undefined
+  const raw = args?.timeout_ms
+  // 未传 timeout_ms 时工具默认 30 秒，短于上限，放行。
+  if (raw === undefined || raw === null) return undefined
+  const ms = typeof raw === 'number' ? raw : Number(raw)
+  if (!Number.isFinite(ms) || ms <= JOB_WAIT_LIMIT_MS) return undefined
+  return `job_output 的等待不得超过 ${JOB_WAIT_LIMIT_MS / 1000} 秒（收到 ${ms} 毫秒）。`
+    + '后台作业**完成时会自动唤醒会话并送回输出**，不需要站着等：'
+    + '先去做别的步骤，完成后通知自然会到；若确实要确认进度，'
+    + `用 job_output({ job_id, wait: true, timeout_ms: ${JOB_WAIT_LIMIT_MS} }) 或直接不带 wait 查看当前输出。`
+}
+
+/**
+ * 允许的"独立 sleep"上限（秒）。
+ *
+ * 模型常用 `sleep 60` / `Start-Sleep -Seconds 60` 来"等后台任务"，这把整轮会话钉住，
+ * 而作业完成本来会主动唤醒。超过这个阈值的**纯等待**命令直接拒绝；
+ * 轮询循环（`while …; do sleep 5; done`）与脚本里的短 sleep 不受影响。
+ */
+export const SHELL_WAIT_LIMIT_S = 15
+
+/** 一条命令里的 sleep 语句 → 秒数。支持 sh 与 PowerShell 的常见写法。 */
+const SLEEP_STATEMENT = /^\s*(?:sleep|start-sleep|sleep\.exe)\b(?:\s+-s(?:econds)?)?\s+(\d+(?:\.\d+)?)\s*s?\s*$/iu
+const SLEEP_MILLIS = /^\s*start-sleep\s+-milliseconds\s+(\d+)\s*$/iu
+/** 只有这些语句不算"真正的工作"：它们跟在 sleep 后面只是为了打印一句"还在等"。 */
+const TRIVIAL_STATEMENT = /^(?:echo|write-output|write-host|printf|print|true|:|date|get-date)\b/iu
+/** 出现这些关键字说明是轮询循环，不是干等。 */
+const LOOP_KEYWORD = /\b(?:while|until|for|foreach|do\s*\{)\b/iu
+
+/**
+ * 从工具参数里取出"命令行文本"。
+ * @param {string} name - 工具名。
+ * @param {object|undefined} args - 工具参数。
+ * @returns {string|undefined} 命令行文本；取不到返回 undefined。
+ */
+function commandTextOf(name, args) {
+  if (args === undefined || args === null) return undefined
+  if (name === 'sh' || name === 'pwsh') return typeof args.command === 'string' ? args.command : undefined
+  if (name === 'run') {
+    const program = typeof args.program === 'string' ? args.program : ''
+    const rest = Array.isArray(args.args) ? args.args.map((x) => String(x)) : []
+    const text = [program, ...rest].join(' ').trim()
+    return text === '' ? undefined : text
+  }
+  return undefined
+}
+
+/**
+ * 判断一条 shell 命令是不是"纯等待"（并且等太久）。
+ *
+ * 返回秒数（纯函数，便于自测）：0 表示不是纯等待或不值得拦。
+ *
+ * @param {string|undefined} command - 命令行文本。
+ * @returns {number} 纯等待的秒数；0 表示放行。
+ */
+export function standaloneWaitSeconds(command) {
+  if (typeof command !== 'string' || command.trim() === '') return 0
+  if (LOOP_KEYWORD.test(command)) return 0
+  const segments = command.split(/;|&&|\|\||\n/u).map((s) => s.trim()).filter((s) => s !== '')
+  let maxSeconds = 0
+  const work = []
+  for (const segment of segments) {
+    const millis = SLEEP_MILLIS.exec(segment)
+    if (millis !== null) {
+      maxSeconds = Math.max(maxSeconds, Number(millis[1]) / 1000)
+      continue
+    }
+    const statement = SLEEP_STATEMENT.exec(segment)
+    if (statement !== null) {
+      maxSeconds = Math.max(maxSeconds, Number(statement[1]))
+      continue
+    }
+    if (!TRIVIAL_STATEMENT.test(segment)) work.push(segment)
+  }
+  if (maxSeconds < SHELL_WAIT_LIMIT_S) return 0
+  // 还有实质工作（scp、ssh、pip…）就不算"纯等待"：那些命令里的 sleep 往往是必要的。
+  if (work.length > 0) return 0
+  return maxSeconds
+}
+
+/**
+ * 判断一次 shell 调用是否因为"用 sleep 干等"应被拒绝（纯函数，便于自测）。
+ * @param {string} name - 工具名。
+ * @param {object|undefined} args - 工具参数。
+ * @returns {string|undefined} 拒绝理由；undefined 表示放行。
+ */
+export function sleepWaitReason(name, args) {
+  if (name !== 'sh' && name !== 'pwsh' && name !== 'run') return undefined
+  const seconds = standaloneWaitSeconds(commandTextOf(name, args))
+  if (seconds === 0) return undefined
+  return `不要用 sleep 干等（检测到 ${seconds} 秒的纯等待）。`
+    + '后台作业**完成时会自动唤醒会话并送回输出**，不需要 sleep 轮询：'
+    + '起完作业就继续做别的步骤，完成通知会自己到；要立刻看进度用 job_output（不带 wait，或 wait 且 timeout_ms ≤ 60000）。'
+    + '确实需要轮询时把 sleep 写进循环里（while …; do sleep 5; done），它是脚本的一部分而不是空转等待。'
+}
+
+/**
  * 挂载 shell 禁令。
  * @param {object} ctx - preset 作用域的插件上下文。
  */
@@ -139,7 +258,10 @@ export function apply(ctx) {
       if (agentCtx?.tools === undefined) return
       const dispose = agentCtx.effect(
         () => agentCtx.tools.guard((exec) =>
-          denyReasonFor(exec.name) ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent, exec))
+          denyReasonFor(exec.name)
+          ?? jobWaitReason(exec.name, exec.arguments)
+          ?? sleepWaitReason(exec.name, exec.arguments)
+          ?? planModeShellReason(exec.name, inPlanMode(exec.agent ?? agent, exec))
         ),
         'agent-toolkit:ban-shell'
       )

@@ -23,7 +23,10 @@ process.env.DSH_AGENTKIT_STATE_DIR = mkdtempSync(join(tmpdir(), 'agentkit-load-'
 const { shippedGenericCapabilities } = await import('./deps.mjs')
 const { apply } = await import('../index.js')
 const guardModule = await import('../tools/guard.js')
-const { BANNED_TOOL_NAMES, denyReasonFor, planModeShellReason } = guardModule
+  const {
+    BANNED_TOOL_NAMES, JOB_WAIT_LIMIT_MS, SHELL_WAIT_LIMIT_S,
+    denyReasonFor, jobWaitReason, planModeShellReason, sleepWaitReason, standaloneWaitSeconds
+  } = guardModule
 
 /** harness 支持的 schema 子集（dsh-tools 的 JsonSchemaNode）。 */
 const ALLOWED_KEYS = new Set([
@@ -354,12 +357,55 @@ await check('注入段落只在计划模式下有正文', async () => {
   assert.equal(sections[0].text({}), '')
 })
 
-await check('技能正文去掉 frontmatter 且能读回', async () => {
-  const { readSkillBody, stripFrontmatter } = await import('../lib/plan-grill.js')
-  assert.equal(stripFrontmatter('---\nname: x\n---\n\n正文').trim(), '正文')
-  const body = readSkillBody()
-  assert.ok(body.length > 200, '应读到技能正文')
-  assert.equal(body.startsWith('---'), false)
-})
+  await check('技能正文去掉 frontmatter 且能读回', async () => {
+    const { readSkillBody, stripFrontmatter } = await import('../lib/plan-grill.js')
+    assert.equal(stripFrontmatter('---\nname: x\n---\n\n正文').trim(), '正文')
+    const body = readSkillBody()
+    assert.ok(body.length > 200, '应读到技能正文')
+    assert.equal(body.startsWith('---'), false)
+  })
 
-console.log(`\n${passed} 项通过`)
+  await check('后台作业：长等待被拒，短等待与后台调用放行', async () => {
+    // 全库实测：3446 次 job_output(wait:true) 里 3406 次 timeout_ms > 60s，
+    // 平均 674 秒 —— 会话被"等待"钉死，而设计上作业完成会自动唤醒。
+    assert.equal(JOB_WAIT_LIMIT_MS, 60_000)
+
+    const longWait = jobWaitReason('job_output', { wait: true, timeout_ms: 600_000 })
+    assert.equal(typeof longWait, 'string', '超过 60 秒的等待必须被拒绝')
+    assert.match(longWait, /不得超过 60 秒/)
+    assert.match(longWait, /自动唤醒/, '拒绝理由要给出正确做法，不能只说不行')
+
+    assert.equal(jobWaitReason('job_output', { wait: true, timeout_ms: 60_000 }), undefined, '恰好 60 秒放行')
+    assert.equal(jobWaitReason('job_output', { wait: true }), undefined, '不传 timeout_ms 时默认 30 秒，放行')
+    assert.equal(jobWaitReason('job_output', { timeout_ms: 600_000 }), undefined, '不带 wait 的调用不阻塞，不该拦')
+    assert.equal(jobWaitReason('job_output', { wait: false, timeout_ms: 600_000 }), undefined)
+    assert.equal(jobWaitReason('pwsh', { wait: true, timeout_ms: 600_000 }), undefined, '只拦 job_output')
+    assert.equal(typeof jobWaitReason('job_output', { wait: true, timeout_ms: '900000' }), 'string', '字符串数字也要按毫秒解析')
+    assert.equal(jobWaitReason('job_output', { wait: true, timeout_ms: 'abc' }), undefined, '非法值不拦（交给工具自己报参数错误）')
+  })
+
+  await check('禁止用 sleep 干等：纯等待被拒，轮询与真实工作放行', async () => {
+    // 模型常用的阻塞姿势：sleep 60 / Start-Sleep -Seconds 120，
+    // 而作业完成会主动唤醒（实测 20 秒作业在无人查询时自动推送结果）。
+    assert.equal(SHELL_WAIT_LIMIT_S, 15)
+
+    const longSleep = sleepWaitReason('sh', { command: 'sleep 60' })
+    assert.equal(typeof longSleep, 'string', 'sleep 60 必须被拒绝')
+    assert.match(longSleep, /不要用 sleep 干等/)
+    assert.match(longSleep, /自动唤醒/, '拒绝理由要给出替代做法')
+
+    assert.equal(typeof sleepWaitReason('pwsh', { command: 'Start-Sleep -Seconds 120' }), 'string')
+    assert.equal(typeof sleepWaitReason('sh', { command: 'sleep 30 && echo done' }), 'string', '后面跟一句 echo 仍算纯等待')
+    // run 是 argv 直连：真正的干等写作 program:'sleep', args:['30']。
+    assert.equal(typeof sleepWaitReason('run', { program: 'sleep', args: ['30'] }), 'string')
+    assert.equal(sleepWaitReason('run', { program: 'python', args: ['train.py'] }), undefined)
+
+    assert.equal(sleepWaitReason('sh', { command: 'sleep 0.5' }), undefined, '短 sleep 放行')
+    assert.equal(sleepWaitReason('sh', { command: 'cd /c/a && sleep 5 && ls' }), undefined, '脚本里的短 sleep 放行')
+    assert.equal(sleepWaitReason('sh', { command: 'while ! test -f ok; do sleep 5; done' }), undefined, '轮询循环放行')
+    assert.equal(sleepWaitReason('sh', { command: 'scp a host:/b; sleep 20; ssh host ls' }), undefined, '有真实工作时放行')
+    assert.equal(sleepWaitReason('job_output', { command: 'sleep 60' }), undefined, '只拦 shell 工具')
+    assert.equal(standaloneWaitSeconds(undefined), 0)
+  })
+
+  console.log(`\n${passed} 项通过`)

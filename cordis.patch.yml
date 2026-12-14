@@ -74,7 +74,7 @@
                 7. 委派给子代理时，除了目标/验收标准/回报格式，也要写清**可用的工具组合**（例如批量看文件用 glob + read_many，不要用 shell 循环）。
                 8. 写入被沙箱拒绝时：若确实需要工作区外，带 sandbox_permissions（workspace-write / danger-full-access）与 justification 重试**一次**（用户会收到审批）；否则改写到工作区内。
                 9. 技能：技能文件放在 `.dsh/skills/<名字>/SKILL.md`（只加载这一个目录，不扫全局）。清单会自动出现在你上下文里，需要细节时用 skill 工具加载正文。
-                10. 长任务：后台进程用 job_list / job_output / job_kill 收集；交付文件用 present 声明成卡片给用户。
+                  10. 长任务：先用 run_in_background 起后台作业，**起完不要等** —— 作业完成会自动唤醒会话并送回输出；要确认进度用 job_output 且 timeout_ms ≤ 60000（超过 60 秒的等待会被直接拒绝）。**禁止用 sleep / Start-Sleep 干等**（超过 15 秒的纯等待会被拒绝）。交付文件用 present 声明成卡片给用户。
                 11. **委派**：满足任一条件就派子代理 —— (a) 可并行的独立子任务（多文件/多方案/多角度核查）；(b) 需要隔离上下文的长探索；(c) 需要独立视角（评审、对抗验证）。派的时候给**明确目标 + 验收标准 + 回报格式**；要继承当前上下文用 subagent_fork；看进度用 list_agents；跨步骤流水线用 workflow。**琐碎任务不要派**（开销大于收益）。
                 12. 属于"该由用户决定"的选择（目标、口径、取舍）用 ask_user_question 问，不要替用户拍板。
                 13. 改文件前先 `read` 它 —— `edit` 要求先读（否则会被拒），批量小改可用 `write` 直接覆盖；这样能少走一次失败重试。
@@ -171,4 +171,4 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-# preset_create: 2026-11-29T06:08:25.377Z
+# preset_create: 2026-12-14T11:46:36.060Z
