@@ -25,7 +25,9 @@ const { apply } = await import('../index.js')
 const guardModule = await import('../tools/guard.js')
   const {
     BANNED_TOOL_NAMES, JOB_WAIT_LIMIT_MS, SHELL_WAIT_LIMIT_S,
-    denyReasonFor, jobWaitReason, planModeShellReason, sleepWaitReason, standaloneWaitSeconds
+    SLEEP_BUDGET_MAX_CALLS, SLEEP_BUDGET_MAX_SECONDS, SLEEP_BUDGET_WINDOW_MS,
+    denyReasonFor, jobWaitReason, planModeShellReason, sleepBudgetExceeded,
+    sleepSecondsIn, sleepWaitReason, standaloneWaitSeconds
   } = guardModule
 
 /** harness 支持的 schema 子集（dsh-tools 的 JsonSchemaNode）。 */
@@ -406,6 +408,33 @@ await check('注入段落只在计划模式下有正文', async () => {
     assert.equal(sleepWaitReason('sh', { command: 'scp a host:/b; sleep 20; ssh host ls' }), undefined, '有真实工作时放行')
     assert.equal(sleepWaitReason('job_output', { command: 'sleep 60' }), undefined, '只拦 shell 工具')
     assert.equal(standaloneWaitSeconds(undefined), 0)
+  })
+
+  await check('跨轮次 sleep 预算：连跑「睡一下再 ssh 查」会被拦', async () => {
+    // 实测的坏习惯：`sleep 13; timeout 60 ssh … tail log` 连跑十几次查下载进度。
+    // 单次都有"真实工作"（ssh），纯等待规则会放行，但它把整轮会话钉住了。
+    const pollCommand = 'sleep 13; timeout 60 ssh -o ConnectTimeout=20 host tail -1 log'
+    assert.equal(sleepSecondsIn(pollCommand), 13)
+    assert.equal(sleepSecondsIn('ls -la'), 0)
+    assert.equal(sleepSecondsIn('Start-Sleep -Milliseconds 500'), 0.5)
+
+    assert.equal(SLEEP_BUDGET_MAX_CALLS, 3)
+    assert.equal(SLEEP_BUDGET_MAX_SECONDS, 30)
+    assert.equal(SLEEP_BUDGET_WINDOW_MS, 10 * 60_000)
+
+    const now = Date.now()
+    const history = []
+    const results = []
+    for (let i = 1; i <= 4; i += 1) {
+      history.push({ at: now - (4 - i) * 30_000, seconds: 13 })
+      results.push(sleepBudgetExceeded(history, now))
+    }
+    assert.equal(results[0].exceeded, false, '第 1 次放行')
+    assert.equal(results[1].exceeded, false, '第 2 次放行')
+    assert.equal(results[2].exceeded, true, '第 3 次累计 39 秒，必须拦')
+    assert.equal(results[3].count, 4)
+    // 窗口外的旧记录不算数：否则一次长 sleep 会让会话永久被拦。
+    assert.equal(sleepBudgetExceeded([{ at: now - SLEEP_BUDGET_WINDOW_MS - 1, seconds: 600 }], now).exceeded, false)
   })
 
   console.log(`\n${passed} 项通过`)
